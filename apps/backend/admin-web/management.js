@@ -1,33 +1,6 @@
 'use strict';
 async function managementView(name, content) {
-  if (name === 'overview') {
-    const d = await api('management/overview');
-    content.replaceChildren();
-    cards(content, {
-      'Unassigned bookings': d.unassigned,
-      'Past scheduled time': d.overdue,
-      'Providers awaiting review': d.pendingProviders,
-      'Unresolved cases': d.unresolved,
-      'Overdue cases': d.overdueCases,
-      'Agent applications': d.pendingAgents,
-      'Routes awaiting review': d.pendingRoutes,
-    });
-    content.append(
-      node(
-        'p',
-        'Updated ' +
-          new Date(d.asOf).toLocaleString() +
-          '. Past scheduled time flags a requested arrival time; it does not establish a missed service agreement.',
-      ),
-    );
-    const shortcuts = node('div');
-    shortcuts.className = 'actions';
-    ['bookings', 'providers', 'support', 'parcels']
-      .filter((n) => can(areas.find((a) => a[0] === n)[2]))
-      .forEach((n) => shortcuts.append(button('Review ' + n, () => view(n))));
-    content.append(shortcuts);
-    return;
-  }
+  if (name === 'overview') return ocDashboard(content);
   if (name === 'reports') {
     const d = await api('management/reports');
     content.replaceChildren();
@@ -48,6 +21,8 @@ async function managementView(name, content) {
       'Recognized OneCall revenue': 'Not recorded',
     });
     content.append(
+      node('h2', 'Last 30 days'),
+      ocCharts(d),
       node('p', d.definitions),
       node('p', 'Window begins ' + new Date(d.since).toLocaleString()),
       table(
@@ -379,4 +354,143 @@ async function managementView(name, content) {
     load().catch((e) => message(e.message));
   };
   await load();
+}
+
+function ocBox(cls, ...children) {
+  const el = node('div');
+  el.className = 'oc-' + cls;
+  el.append(...children);
+  return el;
+}
+
+function ocSvg(tag, attrs) {
+  const el = document.createElementNS('http://www.w3.org/2000/svg', tag);
+  for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+  return el;
+}
+
+function ocIcon(path) {
+  const svg = ocSvg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+  svg.append(ocSvg('path', {
+    d: path, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.8,
+    'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+  }));
+  return svg;
+}
+
+function ocLabel(value) {
+  return value.toLowerCase().replace(/[_.-]+/g, ' ').replace(/^./, c => c.toUpperCase());
+}
+
+function ocCharts(d) {
+  const fmt = n => n.toLocaleString('en-NG');
+  const bars = ocBox('panel', node('h2', 'Booking performance'));
+  const status = ocBox('panel', node('h2', 'Booking status'));
+  const charts = ocBox('pair', bars, status);
+  if (!d.bookings) {
+    return ocBox('panel', node('h2', 'Booking performance'),
+      node('p', 'No bookings created in the last 30 days.'));
+  }
+  for (const [label, count, color] of [
+    ['Created', d.bookings, '#2469ed'],
+    ['Assigned', d.assignedBookings, '#8751df'],
+    ['Completed', d.completed, '#009c71'],
+  ]) {
+    const track = ocSvg('svg', { width: '100%', height: 10, 'aria-hidden': 'true' });
+    track.append(ocSvg('rect', { width: count / d.bookings * 100 + '%', height: 10, rx: 5, fill: color }));
+    bars.append(ocBox('bar', ocBox('line', node('span', label),
+      node('strong', fmt(count) + ' · ' + (100 * count / d.bookings).toFixed(1) + '%')), track));
+  }
+  const ring = ocSvg('svg', { viewBox: '0 0 120 120', 'aria-hidden': 'true' });
+  const legend = ocBox('legend');
+  let offset = 0;
+  const colors = new Map([
+    ['COMPLETED', '#009c71'], ['CANCELLED', '#df4656'], ['PENDING', '#f3aa16'],
+    ['IN_PROGRESS', '#2469ed'], ['ACCEPTED', '#8751df'], ['REQUESTED', '#f3aa16'],
+  ]);
+  for (const row of [...d.statuses].sort((a,b) => b._count._all - a._count._all)) {
+    const n = row._count._all;
+    const pct = 100 * n / d.bookings;
+    const color = colors.get(row.status) || '#687e99';
+    ring.append(ocSvg('circle', {
+      cx: 60, cy: 60, r: 51, fill: 'none', stroke: color, 'stroke-width': 15,
+      pathLength: 100, 'stroke-dasharray': pct + ' 100', 'stroke-dashoffset': -offset,
+      transform: 'rotate(-90 60 60)',
+    }));
+    offset += pct;
+    const dot = ocSvg('svg', { width: 10, height: 10, 'aria-hidden': 'true' });
+    dot.append(ocSvg('circle', { cx: 5, cy: 5, r: 5, fill: color }));
+    legend.append(ocBox('line', dot, node('span', ocLabel(row.status)), node('strong', fmt(n))));
+  }
+  status.append(ocBox('split', ocBox('ring', ring,
+    ocBox('total', node('strong', fmt(d.bookings)), node('small', 'Bookings'))), legend));
+  return charts;
+}
+
+async function ocLoad(slot, path, render) {
+  slot.setAttribute('aria-busy', 'true');
+  slot.replaceChildren(ocBox('placeholder', node('span', 'Loading…')));
+  try {
+    const data = await api(path);
+    if (!slot.isConnected) return;
+    slot.replaceChildren(render(data));
+  } catch {
+    slot.replaceChildren(ocBox('panel', node('p', 'Could not load this section.'),
+      button('Retry', () => ocLoad(slot, path, render))));
+  } finally {
+    slot.setAttribute('aria-busy', 'false');
+  }
+}
+
+function ocDashboard(content) {
+  const queues = ocBox('queues');
+  content.replaceChildren(queues);
+  const tasks = [ocLoad(queues, 'management/overview', d => {
+    const grid = ocBox('metrics');
+    for (const [area, title, value, note, icon] of [
+      ['bookings', 'Unassigned bookings', d.unassigned, 'Awaiting dispatch',
+        'M4 5h16v16H4z M8 3v4m8-4v4M4 10h16M8 15h3'],
+      ['providers', 'Provider applications', d.pendingProviders, 'Awaiting review',
+        'M16 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M4 21v-2a8 5 0 0 1 16 0v2'],
+      ['support', 'Unresolved cases', d.unresolved, d.overdueCases + ' overdue',
+        'M3 4h18v13H9l-6 4zM8 9h8m-8 4h5'],
+      ['parcels', 'Parcel approvals', d.pendingAgents + d.pendingRoutes,
+        'Agents: ' + d.pendingAgents + ' · Routes: ' + d.pendingRoutes,
+        'M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5'],
+    ]) {
+      const card = can(areas.find(a => a[0] === area)[2])
+        ? button('', () => view(area)) : node('div');
+      card.className = 'oc-metric oc-' + area;
+      card.append(ocBox('icon', ocIcon(icon)), ocBox('info', node('span', title),
+        node('strong', value.toLocaleString('en-NG')), node('small', note)));
+      grid.append(card);
+    }
+    return ocBox('snapshot', ocBox('line', node('small', 'Updated ' +
+      new Date(d.asOf).toLocaleString('en-GB')), button('Refresh', () => view('overview'))),
+      grid, node('small', 'Past scheduled time: ' + d.overdue +
+        ' · A requested arrival time is not a service guarantee.'));
+  })];
+  if (can('reports')) {
+    const charts = ocBox('charts');
+    content.append(ocBox('line', node('h2', 'Last 30 days'),
+      button('Business reports', () => view('reports'))), charts);
+    tasks.push(ocLoad(charts, 'management/reports', ocCharts));
+  }
+  if (can('audit')) {
+    const log = ocBox('log');
+    content.append(ocBox('panel oc-history', ocBox('line', node('h2', 'Recent activity'),
+      button('View all', () => view('audit'))), log));
+    tasks.push(ocLoad(log, 'management/audit?page=1', d => {
+      const rows = ocBox('rows');
+      for (const a of d.items.slice(0, 5)) {
+        rows.append(ocBox('line', node('span', ocLabel(a.action)),
+          node('small', new Date(a.createdAt).toLocaleString('en-GB', {
+            day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+          }))));
+      }
+      if (!rows.childElementCount) rows.append(node('p', 'No activity recorded yet.'));
+      return rows;
+    }));
+  }
+  return Promise.all(tasks);
 }

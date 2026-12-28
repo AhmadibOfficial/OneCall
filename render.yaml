@@ -34,9 +34,9 @@ projects:
       - key: DATABASE_POOL_SIZE
         value: '5'
       - key: DATABASE_URL
-        fromDatabase:
-          name: onecall-staging-db
-          property: connectionString
+        sync: false
+      - key: NODE_EXTRA_CA_CERTS
+        value: /etc/secrets/prod-ca-2021.crt
       - key: REDIS_URL
         fromService:
           type: keyvalue
@@ -59,10 +59,7 @@ projects:
           name: onecall-staging-delivery
           envVarKey: RENDER_EXTERNAL_URL
       - key: CORS_ORIGINS
-        fromService:
-          type: web
-          name: onecall-web
-          envVarKey: RENDER_EXTERNAL_URL
+        value: https://onecall-web.onrender.com
       - key: THROTTLE_KEY_PREFIX
         value: 'onecall:staging:throttle:'
       - key: ONECALL_UPLOADS_ENABLED
@@ -78,7 +75,7 @@ projects:
       - key: ONECALL_PAYMENTS_LIVE_APPROVED
         sync: false
       - key: ONECALL_MIGRATE_ON_START
-        value: 'true'
+        value: 'false'
     - type: web
       name: onecall-staging-delivery
       runtime: docker
@@ -135,12 +132,4 @@ projects:
       region: frankfurt
       plan: free
       maxmemoryPolicy: noeviction
-      ipAllowList: []
-    databases:
-    - name: onecall-staging-db
-      region: frankfurt
-      plan: free
-      postgresMajorVersion: '16'
-      databaseName: onecall_staging
-      user: onecall_staging
       ipAllowList: []
